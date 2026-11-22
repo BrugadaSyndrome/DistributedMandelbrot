@@ -414,23 +414,47 @@ function setupInput() {
         zoomAt(event.offsetX * ratio, event.offsetY * ratio, -event.deltaY * perUnit);
     }, {passive: false});
 
-    let drag = null;
+    // One pointer pans. Two (a pinch on a touch screen) zoom around their midpoint by how far apart they move, so the
+    // fractal stays under the fingers, and pan as the midpoint moves. Positions are in CSS pixels.
+    const pointers = new Map();
+    let pinch = null;
+    const pinchState = () => {
+        const [a, b] = pointers.values();
+        return {distance: Math.hypot(b.x - a.x, b.y - a.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2};
+    };
     canvas.addEventListener("pointerdown", (event) => {
-        if (event.button !== 0) return;
+        if (event.button !== 0 || pointers.size >= 2) return;
         canvas.setPointerCapture(event.pointerId);
         canvas.classList.add("dragging");
         canvas.focus();
-        drag = {x: event.clientX, y: event.clientY};
+        pointers.set(event.pointerId, {x: event.clientX, y: event.clientY});
+        if (pointers.size === 2) pinch = pinchState();
     });
     canvas.addEventListener("pointermove", (event) => {
-        if (!drag) return;
+        const pointer = pointers.get(event.pointerId);
+        if (!pointer) return;
         const ratio = window.devicePixelRatio || 1;
-        panBy(-(event.clientX - drag.x) * ratio, -(event.clientY - drag.y) * ratio);
-        drag = {x: event.clientX, y: event.clientY};
+        if (pointers.size === 1) {
+            panBy(-(event.clientX - pointer.x) * ratio, -(event.clientY - pointer.y) * ratio);
+            pointer.x = event.clientX;
+            pointer.y = event.clientY;
+            return;
+        }
+        pointer.x = event.clientX;
+        pointer.y = event.clientY;
+        const next = pinchState();
+        panBy(-(next.x - pinch.x) * ratio, -(next.y - pinch.y) * ratio);
+        if (pinch.distance > 0 && next.distance > 0) {
+            const rect = canvas.getBoundingClientRect();
+            zoomAt((next.x - rect.left) * ratio, (next.y - rect.top) * ratio, Math.log2(next.distance / pinch.distance));
+        }
+        pinch = next;
     });
-    const endDrag = () => {
-        drag = null;
-        canvas.classList.remove("dragging");
+    // Lifting one finger of a pinch carries on as a pan from where the other finger is, without a jump
+    const endDrag = (event) => {
+        pointers.delete(event.pointerId);
+        pinch = null;
+        if (pointers.size === 0) canvas.classList.remove("dragging");
     };
     canvas.addEventListener("pointerup", endDrag);
     canvas.addEventListener("pointercancel", endDrag);
